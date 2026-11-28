@@ -7,7 +7,7 @@
 输出：assets/signals.json —— 每条信号 {level: ok|warn|bad, code, detail} + overall
 
 规则（阈值与定时产出节奏匹配：评测/测试/监控每日一轮）：
-  data_fresh_eval/test/obs   最新存档距现在 >48h → warn（>96h → bad）
+  data_fresh_eval/test/obs   每日存档距现在 >30h → warn（>54h → bad）
   source_health              required 来源缺席 → bad；其他来源异常 → warn
   quality_gate               质量分 < 0.85 → warn
   test_gate                  最新一轮测试门禁 FAIL → bad
@@ -26,8 +26,8 @@ from pathlib import Path
 from asset_batch import quality_for_batch, write_batch_json
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
-FRESH_WARN_H = 48
-FRESH_BAD_H = 96
+FRESH_WARN_H = 30
+FRESH_BAD_H = 54
 
 
 def now() -> datetime:
@@ -53,25 +53,29 @@ def hours_since(ts: str | None) -> float | None:
         return None
 
 
-def latest_mtime_hours(d: Path) -> float | None:
-    try:
-        mt = max(p.stat().st_mtime for p in d.glob("*.json"))
-    except ValueError:
-        return None
-    return max(0.0, (now().timestamp() - mt) / 3600)
+def latest_run_hours(directory: Path, pattern: str, series: str | None = None) -> float | None:
+    ages = []
+    for path in directory.glob(pattern):
+        run = load(path)
+        if not isinstance(run, dict) or (series and run.get("series") != series):
+            continue
+        age = hours_since(run.get("created_at"))
+        if age is not None:
+            ages.append(age)
+    return min(ages, default=None)
 
 
 def sig(level: str, code: str, detail: str) -> dict:
     return {"level": level, "code": code, "detail": detail}
 
 
-def fresh_signal(code: str, zh: str, hours: float | None) -> dict:
+def fresh_signal(code: str, zh: str, hours: float | None, warn=FRESH_WARN_H, bad=FRESH_BAD_H) -> dict:
     if hours is None:
         return sig("warn", code, f"{zh}：尚无任何存档")
-    if hours > FRESH_BAD_H:
-        return sig("bad", code, f"{zh}：最新存档距今 {hours:.0f}h（>{FRESH_BAD_H}h，疑似停更）")
-    if hours > FRESH_WARN_H:
-        return sig("warn", code, f"{zh}：最新存档距今 {hours:.0f}h（>{FRESH_WARN_H}h）")
+    if hours > bad:
+        return sig("bad", code, f"{zh}：最新存档距今 {hours:.0f}h（>{bad}h，疑似停更）")
+    if hours > warn:
+        return sig("warn", code, f"{zh}：最新存档距今 {hours:.0f}h（>{warn}h）")
     return sig("ok", code, f"{zh}：最新存档距今 {hours:.1f}h")
 
 
@@ -86,10 +90,12 @@ def main() -> int:
     signals: list[dict] = []
 
     # 1) 数据停更（三中台 runs 目录）
-    for d, code, zh in [("评测中台/runs", "data_fresh_eval", "评测存档"),
-                        ("测试中台/runs", "data_fresh_test", "测试存档"),
-                        ("监控中台/runs", "data_fresh_obs", "监控存档")]:
-        signals.append(fresh_signal(code, zh, latest_mtime_hours(root / d)))
+    for d, pattern, code, zh, series in [
+        ("评测中台/runs", "run-*.json", "data_fresh_eval", "固定评测存档", "weekly-baseline"),
+        ("测试中台/runs", "test-*.json", "data_fresh_test", "测试存档", None),
+        ("监控中台/runs", "obs-*.json", "data_fresh_obs", "监控存档", None),
+    ]:
+        signals.append(fresh_signal(code, zh, latest_run_hours(root / d, pattern, series)))
 
     # 2) 来源健康
     prov = load(assets / "provenance.json") or {}
@@ -128,34 +134,21 @@ def main() -> int:
     else:
         signals.append(sig("warn", "test_gate", f"最新回归门禁状态未知（{gstatus or '无存档'}）"))
 
-    # 4.5) 新接入项目的活跃度信号（文档型/事件型无评测测试管道，新鲜度阈值放宽：14 天 warn / 28 天 bad）
-    PROJ_WARN_H, PROJ_BAD_H = 336, 672
-
-    def proj_fresh_signal(code: str, zh: str, hours: float | None) -> dict:
-        if hours is None:
-            return sig("warn", code, f"{zh}：尚无采集记录")
-        if hours > PROJ_BAD_H:
-            return sig("bad", code, f"{zh}：最新更新距今 {hours / 24:.0f} 天（>{PROJ_BAD_H // 24} 天）")
-        if hours > PROJ_WARN_H:
-            return sig("warn", code, f"{zh}：最新更新距今 {hours / 24:.0f} 天（>{PROJ_WARN_H // 24} 天）")
-        return sig("ok", code, f"{zh}：最近更新距今 {hours:.0f}h")
-
+    # 按需来源展示时间。配置更新周期后才进入告警。
     kb = load(assets / "ods" / "kb_docs.json") or {}
     kb_files = (kb.get("ods") or {}).get("files", [])
-    if kb_files:
-        import datetime as _dt
-        newest = max((_dt.datetime.fromisoformat(f["mtime"]).timestamp()
-                      for f in kb_files if f.get("mtime")), default=None)
-        if newest:
-            signals.append(proj_fresh_signal("proj_fresh_kb", "知识库文档",
-                                             max(0.0, (now().timestamp() - newest) / 3600)))
-        else:
-            signals.append(sig("warn", "proj_fresh_kb", "知识库文档：无 mtime"))
-    else:
-        signals.append(sig("warn", "proj_fresh_kb", "知识库文档：ODS 缺失"))
     prov_by_id = {e.get("id"): e for e in prov.get("sources", [])}
-    signals.append(proj_fresh_signal("proj_fresh_cz", "codex 事件流",
-                                     hours_since(prov_by_id.get("cz_events", {}).get("mtime"))))
+    kb_dates = [f["mtime"] for f in kb_files if hours_since(f.get("mtime")) is not None]
+    source_updates = []
+    for code, label, source, timestamp in (
+        ("proj_fresh_kb", "知识库文档", "kb_docs", max(kb_dates, default=None)),
+        ("proj_fresh_cz", "Codex 事件流", "cz_events", prov_by_id.get("cz_events", {}).get("mtime")),
+    ):
+        interval = prov_by_id.get(source, {}).get("expected_update_hours")
+        source_updates.append({"source": source, "label": label, "last_update": timestamp,
+                               "expected_update_hours": interval})
+        if isinstance(interval, (int, float)) and not isinstance(interval, bool) and interval > 0:
+            signals.append(fresh_signal(code, label, hours_since(timestamp), interval, interval * 2))
 
     # 5) 服务心跳（keepalive_loop 每 10s 写；缺失/过期=大屏或档案服务失联，自愈已介入）
     hb = load(assets / "service_heartbeat.json") or {}
@@ -176,7 +169,7 @@ def main() -> int:
         if order[x["level"]] < order[overall]:
             overall = x["level"]
     doc = {"run_id": catalog.get("run_id"), "generated_at": now().isoformat(timespec="seconds"),
-           "overall": overall, "signals": signals,
+           "overall": overall, "signals": signals, "source_updates": source_updates,
            "note": "阈值对齐每日定时产出节奏；服务失联由 keepalive_loop 自愈重启并记 signals.log"}
     write_batch_json(assets / "signals.json", doc)
     print(f"[signals] 总体={overall}；{len(signals)} 条信号 -> assets/signals.json")

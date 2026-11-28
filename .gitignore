@@ -4,6 +4,7 @@ __pycache__/
 
 # 本地运行产物（数据不入库：runs 存档与 logs 由定时流水线在本机积累）
 **/logs/
+/数据中台/assets/daily_status.json
 **/runs/*.junit.xml
 **/runs/cov-*.xml
 

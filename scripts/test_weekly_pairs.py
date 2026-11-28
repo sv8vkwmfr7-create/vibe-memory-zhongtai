@@ -22,6 +22,7 @@ def main():
                    "edges_disabled": False, "revision": revision, "agent_id": "eval",
                    "mode": "precision", "model_sha256": "model"}
             doc = {"created_at": (now - timedelta(days=days)).isoformat(),
+                   "series": "weekly-baseline",
                    "evalset_sha256": "dataset", "k": 5, "environment": env, "items_total": len(scores),
                    **overrides}
             score_key = "verdict" if answer else "hit_at_k"
@@ -35,6 +36,7 @@ def main():
 
         archive("stable", 8, [False, True, True, None])
         archive("stable", 2, [True, False, True, None])
+        archive("stable", 1, [False, False, False, None], series="general")
         archive("changed", 8, [True])
         archive("changed", 3, [True])
         archive("changed", 1, [False], k=3, evalset_sha256="new-dataset")

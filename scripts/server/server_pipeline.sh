@@ -17,3 +17,4 @@ if [ "$quality_rc" -ne 0 ]; then
     exit "$quality_rc"
 fi
 echo "== 流水线完成 $(date '+%F %T') =="
+python3 -c 'import json; print("published_run_id=" + json.load(open("数据中台/assets/catalog.json", encoding="utf-8"))["run_id"])'

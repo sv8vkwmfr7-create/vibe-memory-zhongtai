@@ -4,7 +4,7 @@
 
 每天一轮：
   ⓪ 同步被测仓库  git fetch + fast-forward 本机 VibeMemory 副本（push 过的新代码自动进当日基线）
-  ① 评测  run_eval.py --all            → 评测中台/runs/run-*.json
+  ① 评测  固定周报题集 + run_eval.py --all → 评测中台/runs/run-*.json
   ② 测试  run_tests.py --scope full    → 测试中台/runs/test-*.json（+ 仓库 coverage.xml）
   ③ 监控  collect_runtime_metrics.py   → 监控中台/runs/obs-*.json
   ④ 同步  当日新增存档 scp → instabox 服务器，并触发大屏重建（POST /api/refresh）
@@ -21,15 +21,21 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]                  # VibeMemory-中台（scheduled → scripts → 根）
 LOGS = ROOT / "logs"
 MARKER = LOGS / ".sync_state.json"
+sys.path.insert(0, str(ROOT / "数据中台"))
+from asset_batch import write_batch_json
 REPO = Path("C:/Users/ASYS/Desktop/VibeMemory")
 VENV_PY = REPO / ".venv" / "Scripts" / "python.exe"
 
@@ -56,7 +62,11 @@ LOG_F = None  # main() 里赋值；log() 同时落文件，计划任务无控制
 
 def log(msg: str) -> None:
     line = f"[{datetime.now().strftime('%H:%M:%S')}] {msg}"
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding or "utf-8"
+        print(line.encode(encoding, errors="backslashreplace").decode(encoding), flush=True)
     if LOG_F is not None:
         LOG_F.write(line + "\n")
         LOG_F.flush()
@@ -70,31 +80,40 @@ def find_tool(name: str) -> str:
     fallback = Path("C:/Windows/System32/OpenSSH") / f"{name}.exe"
     if fallback.exists():
         return str(fallback)
-    raise SystemExit(f"[daily] 找不到 {name}（需要 Windows OpenSSH 客户端）")
+    raise OSError(f"[daily] 找不到 {name}（需要 Windows OpenSSH 客户端）")
 
 
 def today_prefix() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def ran_today(run_dir: Path) -> bool:
-    """该中台今天是否已有新存档（幂等判断，不看文件名只看 mtime）。"""
-    if not run_dir.exists():
-        return False
-    now = datetime.now()
-    midnight = datetime(now.year, now.month, now.day).timestamp()
-    return any(p.stat().st_mtime >= midnight for p in run_dir.glob("*.json"))
+def ran_today(run_dir: Path, pattern: str, series: str | None = None) -> bool:
+    for path in run_dir.glob(pattern):
+        try:
+            run = json.loads(path.read_text(encoding="utf-8-sig"))
+            date = datetime.fromisoformat(run["created_at"]).astimezone().date()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        run_series = run.get("series", "general")
+        if date == datetime.now().date() and (series is None or run_series == series):
+            return True
+    return False
 
 
-def run_step(name: str, cmd: list[str], cwd: Path, dry: bool, log_f) -> bool:
+def run_step(name: str, cmd: list[str], cwd: Path, dry: bool, log_f) -> int:
     head = f"===== {name} ====="
     log(head)
     log_f.write(head + "\n")
     if dry:
         log(f"(dry-run) {' '.join(str(c) for c in cmd)}  (cwd={cwd})")
-        return True
-    proc = subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=1800)
+        return 0
+    try:
+        proc = subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=1800,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"执行失败：{exc}")
+        return -1
     out = (proc.stdout or "") + (proc.stderr or "")
     log_f.write(out[-4000:] + "\n")
     tail = out.strip().splitlines()[-5:] if out.strip() else []
@@ -102,21 +121,18 @@ def run_step(name: str, cmd: list[str], cwd: Path, dry: bool, log_f) -> bool:
         log("  " + ln)
     if proc.returncode != 0:
         log(f"  ⚠️ {name} 返回码 {proc.returncode}（继续后续步骤）")
-        return False
-    return True
+    return proc.returncode
 
 
 def load_marker() -> float:
     try:
-        import json
         return float(json.loads(MARKER.read_text(encoding="utf-8"))["last_sync"])
     except Exception:
         return 0.0
 
 
 def save_marker(ts: float) -> None:
-    import json
-    MARKER.write_text(json.dumps({"last_sync": ts}, ensure_ascii=False), encoding="utf-8")
+    write_batch_json(MARKER, {"last_sync": ts})
 
 
 def pending_files() -> list[tuple[Path, str]]:
@@ -139,52 +155,91 @@ def pending_files() -> list[tuple[Path, str]]:
     return out
 
 
-def sync_to_server(log_f) -> bool:
-    scp, ssh = find_tool("scp"), find_tool("ssh")
-    files = pending_files()
-    if files:
-        log(f"同步：{len(files)} 个存档 → 服务器")
-        ok = True
-        for p, remote_rel in files:
-            # runs 是相对 REMOTE_ROOT 的相对路径；项目数据目录本身就是绝对远端路径
-            remote_dir = remote_rel if remote_rel.startswith("/") else f"{REMOTE_ROOT}/{remote_rel}"
-            r = subprocess.run([scp, "-P", SSH_PORT, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-                                str(p), f"{SSH_TARGET}:{remote_dir}/"],
-                               capture_output=True, text=True, timeout=120)
-            if r.returncode != 0:
-                ok = False
-                log_f.write(f"scp fail {p.name}: {r.stderr[-300:]}\n")
-                break
-        if not ok:
-            log("同步：scp 失败（服务器可能睡眠），下轮补传")
-            return False
-        r = subprocess.run([ssh, "-p", SSH_PORT, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-                            SSH_TARGET, "curl -s -X POST http://localhost:8080/api/refresh | head -c 120"],
-                           capture_output=True, text=True, timeout=600)
-        log(f"同步：scp 完成，大屏重建触发 → {(r.stdout or '').strip()[:80] or '(无响应)'}")
-        save_marker(datetime.now().timestamp())
-    else:
-        log("同步：无新增存档")
+def set_status(status: dict, phase: str, **fields) -> Path:
+    status.update(phase=phase, updated_at=datetime.now().astimezone().isoformat(timespec="seconds"), **fields)
+    path = ROOT / "数据中台" / "assets" / "daily_status.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_batch_json(path, status)
+    return path
 
-    # 拉回服务器权威资产（无论是否有新增存档都要拉）：血缘/目录/信号/周对比由服务器
-    # 流水线重建，本地大屏要用最新版——否则门户「近 14 天活动图」等面板会停在旧数据
-    pulled = 0
-    for rel in ["数据中台/assets/lineage_events.jsonl", "数据中台/assets/dws/weekly.json",
-                "数据中台/assets/quality_report.json", "数据中台/assets/signals.json",
-                "数据中台/assets/catalog.json"]:
-        dst = ROOT / rel
-        r = subprocess.run([scp, "-P", SSH_PORT, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
-                            f"{SSH_TARGET}:{REMOTE_ROOT}/{rel}", str(dst)],
-                           capture_output=True, text=True, timeout=120)
-        if r.returncode == 0:
-            pulled += 1
-        else:
-            log(f"同步：拉回 {rel.split('/')[-1]} 失败（不阻断）")
-    log(f"同步：拉回服务器权威资产 {pulled}/5（lineage/weekly/quality/signals/catalog）")
+
+def sync_to_server(status: dict) -> bool:
+    status_path = set_status(status, "uploading")
+    remote_status = f"{SSH_TARGET}:{REMOTE_ROOT}/数据中台/assets/daily_status.json"
+    options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+    try:
+        scp = [find_tool("scp"), "-P", SSH_PORT, *options]
+        ssh = [find_tool("ssh"), "-p", SSH_PORT, *options, SSH_TARGET]
+    except OSError as exc:
+        log(str(exc))
+        set_status(status, "upload_failed")
+        return False
+
+    def request(cmd, timeout=120):
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=timeout, check=True)
+        return result.stdout
+
+    def finish(phase, **fields):
+        set_status(status, phase, **fields)
+        try:
+            request([*scp, str(status_path), remote_status])
+        except (OSError, subprocess.SubprocessError):
+            log("同步：服务器未收到最终状态，本机已记录")
+
+    # 水位取在枚举之前，处理过程中新增或再次变更的文件留给下一轮。
+    watermark = datetime.now().timestamp()
+    try:
+        files = pending_files()
+        log(f"同步：{len(files)} 个待上传文件")
+        request([*scp, str(status_path), remote_status])
+        for path, remote_rel in files:
+            remote_dir = remote_rel if remote_rel.startswith("/") else f"{REMOTE_ROOT}/{remote_rel}"
+            request([*scp, str(path), f"{SSH_TARGET}:{remote_dir}/"])
+        set_status(status, "publishing")
+        request([*scp, str(status_path), remote_status])
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"同步：上传失败，保留水位，下轮补传（{type(exc).__name__}）")
+        finish("upload_failed")
+        return False
+
+    try:
+        response = json.loads(request(
+            [*ssh, "curl -fsS --max-time 610 -X POST http://localhost:8080/api/refresh"], timeout=620))
+        run_id = response.get("run_id")
+        if response.get("status") != "ok" or not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id):
+            raise ValueError(f"发布未确认：{response.get('status')}")
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
+        log(f"同步：服务器发布未确认，保留水位，下轮重试（{type(exc).__name__}）")
+        finish("publish_failed")
+        return False
+
+    save_marker(watermark)
+    log(f"同步：服务器已发布 run_id={run_id}")
+    names = ("lineage_events.jsonl", "dws/weekly.json", "quality_report.json", "signals.json", "catalog.json")
+    try:
+        with TemporaryDirectory(dir=status_path.parent) as directory:
+            stage = Path(directory)
+            for name in names:
+                dest = stage / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                request([*scp, f"{SSH_TARGET}:{REMOTE_ROOT}/数据中台/assets/{name}", str(dest)])
+            for name in names[1:]:
+                if json.loads((stage / name).read_text(encoding="utf-8")).get("run_id") != run_id:
+                    raise ValueError("拉回资产批次不同")
+            for name in names:
+                dest = status_path.parent / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                (stage / name).replace(dest)
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        log("同步：服务器已发布，本机拉回资产失败，下轮重试")
+        finish("published", published_run_id=run_id, pull="failed")
+        return False
+    finish("published", published_run_id=run_id, pull="ok")
     return True
 
 
-def sync_repo(log_f) -> None:
+def sync_repo() -> str:
     """⓪ 跑评测/测试前同步本机 VibeMemory 副本：fetch + 仅 fast-forward。
     本机领先/分叉/脏改动时不自动合并——用本机现状继续跑，revision 字段如实记录。"""
     log("⓪ 同步被测仓库（fetch + fast-forward）")
@@ -197,28 +252,50 @@ def sync_repo(log_f) -> None:
         r = _git("fetch", "origin", timeout=120)
         if r.returncode != 0:
             log(f"  ⚠️ fetch 失败：{(r.stderr or '').strip()[-120:]}，用本机现状继续")
-            return
+            return "fallback"
         behind = _git("rev-list", "--count", "HEAD..origin/main")
         ahead = _git("rev-list", "--count", "origin/main..HEAD")
         if behind.returncode != 0 or ahead.returncode != 0:
             log("  ⚠️ 无法比较本地与远端，用本机现状继续")
-            return
+            return "fallback"
         nb, na = int(behind.stdout.strip() or 0), int(ahead.stdout.strip() or 0)
         if nb == 0:
             log(f"  已是最新（本机领先 {na} 提交；未提交改动照旧参与本轮被测）")
-            return
+            return "ok"
         if na > 0:
             log(f"  ⚠️ 本地与 origin/main 分叉（本地领先 {na}、落后 {nb} 提交）——"
                 "不自动合并，请人工处理后下轮生效")
-            return
+            return "fallback"
         m = _git("merge", "--ff-only", "origin/main")
         if m.returncode != 0:
             log(f"  ⚠️ fast-forward 失败：{(m.stderr or '').strip()[-120:]}，用本机现状继续")
-            return
+            return "fallback"
         head = _git("rev-parse", "--short=12", "HEAD").stdout.strip()
         log(f"  fast-forward {nb} 个提交 → HEAD 现为 {head}")
+        return "ok"
     except Exception as e:
         log(f"  ⚠️ 同步异常（不阻断）：{e}")
+        return "fallback"
+
+
+def run_clean_baseline(label: str, cwd: Path, log_f) -> int:
+    """固定评测使用本机已 fetch 的 origin/main，不读取工作区改动。"""
+    try:
+        revision = subprocess.check_output(
+            ["git", "-C", str(REPO), "rev-parse", "--verify", "refs/remotes/origin/main"],
+            text=True, timeout=30,
+        ).strip()
+        with TemporaryDirectory() as directory:
+            checkout = Path(directory) / "sdk"
+            subprocess.run(["git", "clone", "--shared", "--no-checkout", "--quiet", str(REPO), str(checkout)],
+                           check=True, timeout=120)
+            subprocess.run(["git", "-C", str(checkout), "checkout", "--detach", "--quiet", revision],
+                           check=True, timeout=120)
+            return run_step(label, [VENV_PY, "run_eval.py", "--weekly-baseline", "--repo", checkout],
+                            cwd, False, log_f)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"固定评测：无法准备干净的 origin/main 副本（{type(exc).__name__}）")
+        return -1
 
 
 def main() -> int:
@@ -234,32 +311,42 @@ def main() -> int:
         log_f.write(f"\n===== 定时产出 {datetime.now().isoformat(timespec='seconds')} =====\n")
         log(f"定时产出开始（dry-run={args.dry_run}），日志：{log_path}")
 
+        steps = {}
+        status = {"started_at": datetime.now().astimezone().isoformat(timespec="seconds"), "steps": steps}
         if args.dry_run:
             log("⓪ 同步被测仓库：(dry-run) git fetch + fast-forward origin/main")
         else:
-            sync_repo(log_f)
+            set_status(status, "producing")
+            steps["仓库同步"] = {"status": sync_repo()}
+            set_status(status, "producing")
 
-        if ran_today(ROOT / "评测中台" / "runs"):
-            log("① 评测：今天已有存档，跳过")
-        else:
-            run_step("① 评测 run_eval.py --all",
-                     [VENV_PY, "run_eval.py", "--all"], ROOT / "评测中台", args.dry_run, log_f)
-        if ran_today(ROOT / "测试中台" / "runs"):
-            log("② 测试：今天已有存档，跳过")
-        else:
-            run_step("② 测试 run_tests.py --scope full",
-                     [VENV_PY, "run_tests.py", "--scope", "full"], ROOT / "测试中台", args.dry_run, log_f)
-        if ran_today(ROOT / "监控中台" / "runs"):
-            log("③ 监控：今天已有存档，跳过")
-        else:
-            run_step("③ 监控 collect_runtime_metrics.py",
-                     [VENV_PY, "collect_runtime_metrics.py"], ROOT / "监控中台", args.dry_run, log_f)
+        for label, folder, pattern, series, command in [
+            ("固定评测", "评测中台", "run-*-weekly-baseline-v1.json", "weekly-baseline",
+             ["run_eval.py", "--weekly-baseline"]),
+            ("常规评测", "评测中台", "run-*.json", "daily",
+             ["run_eval.py", "--all", "--daily"]),
+            ("回归测试", "测试中台", "test-*.json", None, ["run_tests.py", "--scope", "full"]),
+            ("运行监控", "监控中台", "obs-*.json", None, ["collect_runtime_metrics.py"]),
+        ]:
+            cwd = ROOT / folder
+            if not args.dry_run and ran_today(cwd / "runs", pattern, series):
+                log(f"{label}：今天已有存档，跳过")
+                steps[label] = {"status": "skipped"}
+            else:
+                if series == "weekly-baseline" and not args.dry_run:
+                    rc = run_clean_baseline(label, cwd, log_f)
+                else:
+                    rc = run_step(label, [VENV_PY, *command], cwd, args.dry_run, log_f)
+                steps[label] = {"status": "ok" if rc == 0 else "failed", "code": rc}
+            if not args.dry_run:
+                set_status(status, "producing")
 
-        if not args.dry_run:
-            sync_to_server(log_f)
+        synced = args.dry_run or sync_to_server(status)
+        pages_ok = args.dry_run or run_step("更新本机看板", [sys.executable, "scripts/build_pages.py"],
+                                           ROOT, False, log_f) == 0
         log("定时产出结束")
         log_f.write("\n")
-    return 0
+    return 0 if synced and pages_ok and all(s["status"] != "failed" for s in steps.values()) else 1
 
 
 if __name__ == "__main__":

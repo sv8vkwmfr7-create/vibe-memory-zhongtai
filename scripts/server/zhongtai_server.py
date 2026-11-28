@@ -186,7 +186,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/status"):
             self._json({"running": state["running"], "last_run": state["last_run"],
-                        "last_result": state["last_result"], "head": git_head()})
+                        "last_result": state["last_result"], "head": git_head(),
+                        "daily": load_json(os.path.join(PLATFORM, "assets", "daily_status.json"))})
         elif self.path.startswith("/api/data/"):
             try:
                 self._api_data(self.path[len("/api/data/"):])
@@ -290,11 +291,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         try:
             state["running"] = True
-            state["last_run"] = datetime.datetime.now().isoformat(timespec="seconds")
+            state["last_run"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
             p = subprocess.run(PIPELINE, capture_output=True, text=True, timeout=600)
             tail = (p.stdout or "") + (p.stderr or "")
-            state["last_result"] = {"code": p.returncode, "tail": tail[-1200:]}
-            self._json({"status": "ok" if p.returncode == 0 else "fail",
+            published = re.search(r"^published_run_id=([0-9a-f]{32})$", p.stdout or "", re.MULTILINE)
+            run_id = published.group(1) if p.returncode == 0 and published else None
+            state["last_result"] = {"code": p.returncode if p.returncode or run_id else -1,
+                                    "tail": tail[-1200:], "run_id": run_id}
+            self._json({"status": "ok" if run_id else "fail", "run_id": run_id,
                         "head": git_head(),
                         "detail": state["last_result"]["tail"][-400:]})
         except Exception as e:

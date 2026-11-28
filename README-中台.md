@@ -104,6 +104,10 @@ cd 数据中台 && "$PY" collect.py && "$PY" build_assets.py && "$PY" quality.py
 | **isolated** | 用例带 `"isolate": true` | 逐题建独立实例，只注入该题会话——对齐 LoCoMo/LongMemEval 官方"每题独立记忆"评测方式 |
 
 辅助能力：`--limit N` 抽样冒烟（note 自动标注）；`--k`/`--mode` 可调；`gate.py` 门禁带**环境可比性警告**
+
+定时任务用 `run_eval.py --weekly-baseline` 单独运行固定 6 题，使用本机已拉取的 `origin/main` 干净副本。周报召回指标只取该系列。常规全量定时评测用 `--all --daily`，临时评测继续用 `--all` 或 `--evalset`。
+
+门户「定时产出与发布」以及 `/api/status` 展示本机产出、上传和服务端发布状态。只有服务器确认发布并返回资产批次 ID 后才推进同步水位。服务器无法接收状态时，本机记录失败并在下一轮补传。知识库和 Codex 事件流默认展示更新时间，需要定期更新的来源可在项目配置中设置 `expected_update_hours`。
 （记忆库规模差 3 倍以上或协议不同时提示"指标不可直接对比"）。
 
 ## 指标与门禁

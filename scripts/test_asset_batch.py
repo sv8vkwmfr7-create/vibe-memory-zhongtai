@@ -6,7 +6,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import build_pages
 from server import zhongtai_server
@@ -82,6 +82,17 @@ def main():
                 assert api("catalog")["run_id"] != run_id
                 assert api("quality")["summary"] == {"status": "UNCHECKED"}
                 assert "_error" in api("signals")
+
+                base = f"http://127.0.0.1:{server.server_port}"
+                run_id = api("catalog")["run_id"]
+                for message in ("completed without batch", f"published_run_id={run_id}"):
+                    zhongtai_server.PIPELINE = [sys.executable, "-c", f"print({message!r})"]
+                    with urlopen(Request(base + "/api/refresh", method="POST"), timeout=5) as response:
+                        publication = json.load(response)
+                    if message.startswith("published_run_id="):
+                        assert publication["status"] == "ok" and publication["run_id"] == run_id
+                    else:
+                        assert publication["status"] == "fail" and publication["run_id"] is None
             finally:
                 server.shutdown()
                 worker.join()

@@ -456,6 +456,8 @@ def weekly_eval_pairs(runs_dir: Path, windows: tuple, answer_level: bool) -> dic
             continue
         if not isinstance(run, dict):
             continue
+        if not answer_level and run.get("series") != "weekly-baseline":
+            continue
         dt = _parse_ts(run.get("created_at"))
         name = run.get("evalset" if answer_level else "evalset_name")
         if dt is None or not name:
@@ -694,7 +696,7 @@ def dws_weekly(runs_dir: Path, e_cases: dict, e_obs: dict,
         answer = "；".join(parts) + f" → {zh[overall]}"
 
     return {"asset": "dws_weekly", "generated_at": now_iso(),
-            "description": "周对比主题（滚动 7 天 vs 前 7 天：配对召回命中率/答案正确率、测试通过率）",
+            "description": "周对比主题（滚动 7 天 vs 前 7 天：固定基线召回、配对答案正确率、测试通过率）",
             "window": {"this_week": {"start": datetime.fromtimestamp(wk_this[0]).isoformat(timespec="seconds"),
                                      "end": datetime.fromtimestamp(wk_this[1]).isoformat(timespec="seconds")},
                        "last_week": {"start": datetime.fromtimestamp(wk_last[0]).isoformat(timespec="seconds"),
@@ -811,7 +813,9 @@ def main() -> int:
     save_json(dws_dir / "repo_health.json", s_health)
     save_json(dws_dir / "experiment_metrics.json", s_metrics)
     save_json(dws_dir / "eval_summary.json", s_eval)
-    save_json(dws_dir / "weekly.json", s_weekly)
+    run_id = uuid.uuid4().hex
+    s_weekly["run_id"] = run_id
+    write_batch_json(dws_dir / "weekly.json", s_weekly)
 
     # 资产目录（血缘：sources -> ods -> dwd -> dws）
     ods_ids = [s["id"] for s in prov.get("sources", []) if s.get("status") == "ok"]
@@ -896,7 +900,7 @@ def main() -> int:
         a["version"] = {"upstream_revision": upstream, "pipeline_commit": pipeline_commit,
                         "dataset_sha256": ds}
         total_rows += a.get("rows") or 0
-    catalog["run_id"] = uuid.uuid4().hex
+    catalog["run_id"] = run_id
     write_batch_json(plat / "assets" / "catalog.json", catalog)
 
     # 血缘事件（OpenLineage 风格，落 JSONL）

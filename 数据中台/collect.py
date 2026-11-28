@@ -391,6 +391,8 @@ def collect_source(src: dict, ctx: dict) -> dict:
         "origin": src.get("origin") or f"{ctx.get('project_name', '')} 来源",
         "collected_at": now_iso(), "status": "ok",
     }
+    if "expected_update_hours" in src:
+        entry["expected_update_hours"] = src["expected_update_hours"]
     if not path.exists():
         entry["status"] = "missing"
         entry["error"] = "路径不存在"

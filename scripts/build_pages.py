@@ -1165,6 +1165,7 @@ def build_index() -> str:
     catalog = load(assets_dir / "catalog.json") or {}
     quality = quality_for_batch(catalog, load(assets_dir / "quality_report.json") or {})
     weekly = load(assets_dir / "dws" / "weekly.json") or {}
+    daily = load(assets_dir / "daily_status.json") or {}
     signals_doc = load(assets_dir / "signals.json") or {}
     if not same_batch(catalog, signals_doc):
         signals_doc = {}
@@ -1219,7 +1220,7 @@ def build_index() -> str:
     <h2>周对比 · 这周比上周好吗 <span class="tag">滚动 7 天 vs 前 7 天 · dws_weekly</span></h2>
     <div class="desc" style="font-size:12.5px">{escape(headline)}</div>
     <table class="tbl"><thead><tr><th>指标</th><th>本周</th><th>上周</th><th>变化</th><th>判定</th></tr></thead>
-    <tbody>{_week_row('召回命中率', ev, 'hit_rate', 'delta_hit_rate')}{_week_row('答案正确率', answers, 'correct_rate', 'delta_correct_rate')}{_week_row('测试用例通过率', ts, 'case_pass_rate', 'delta_case_pass_rate')}</tbody></table>
+    <tbody>{_week_row('固定基线召回命中率', ev, 'hit_rate', 'delta_hit_rate')}{_week_row('答案正确率', answers, 'correct_rate', 'delta_correct_rate')}{_week_row('测试用例通过率', ts, 'case_pass_rate', 'delta_case_pass_rate')}</tbody></table>
     {render_weekly_pairs('召回命中', ev)}
     {render_weekly_pairs('答案正确性', answers)}
   </div>"""
@@ -1233,6 +1234,11 @@ def build_index() -> str:
                      f"<span class='badge {lcls}'>{lzh}</span></div>"
                      f"<div class='detail'>{escape(x.get('detail', ''))}</div></div></div>")
     overall = signals_doc.get("overall", "ok")
+    source_updates = "".join(
+        f"<li>{escape(source['label'])} · {escape(source.get('last_update') or '暂无更新时间')}"
+        f"{'（按需更新）' if not source.get('expected_update_hours') else ''}</li>"
+        for source in signals_doc.get("source_updates", [])
+    )
     ozh, ocls = lvl_map.get(overall, ("未知", "dim"))
     signals_block = ""
     if sig_rows:
@@ -1332,6 +1338,12 @@ def build_index() -> str:
   </div>
 
   {weekly_block}
+  <div class="panel">
+    <h2>定时产出与发布</h2>
+    <div id="daily-state" role="status">暂无任务状态</div>
+    <ul id="daily-steps"></ul>
+    {"<ul>" + source_updates + "</ul>" if source_updates else ""}
+  </div>
   {signals_block}
 
   <div class="panel">
@@ -1368,6 +1380,44 @@ def build_index() -> str:
 """
     page_js = """
 (function(){
+  var phases = {producing: '本机产出中', uploading: '上传中', upload_failed: '上传失败，等待补传',
+    publishing: '服务器加工中', publish_failed: '服务器发布未确认，等待重试', published: '已发布'};
+  var steps = {ok: '完成', skipped: '已有存档', fallback: '使用本机版本', failed: '失败'};
+  function showDaily(daily, server) {
+    var state = document.getElementById('daily-state');
+    var list = document.getElementById('daily-steps');
+    list.replaceChildren();
+    if (!daily || !daily.updated_at) {
+      state.textContent = '尚未收到本机任务状态';
+      return;
+    }
+    var phase = phases[daily.phase] || '状态未知';
+    var runId = daily.published_run_id;
+    if (daily.phase === 'publishing' && server && !server.running &&
+        Date.parse(server.last_run) >= Date.parse(daily.updated_at) && server.last_result) {
+      runId = server.last_result.run_id;
+      phase = runId ? '已发布' : '服务器加工失败';
+    }
+    if (Date.now() - Date.parse(daily.started_at) > 30 * 3600000) {
+      phase = '超过 30 小时未收到新任务状态 · ' + phase;
+    }
+    var timestamp = new Date(daily.updated_at).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'});
+    state.textContent = phase + ' · ' + timestamp + (runId ? ' · 批次 ' + runId : '') +
+      (daily.pull === 'failed' ? ' · 本机资产拉取失败' : '');
+    Object.entries(daily.steps || {}).forEach(function(entry) {
+      var li = document.createElement('li');
+      li.textContent = entry[0] + ' · ' + (steps[entry[1].status] || '状态未知');
+      list.append(li);
+    });
+  }
+  showDaily(DATA.daily);
+  if (location.protocol === 'http:' || location.protocol === 'https:') {
+    fetch('/api/status', {cache: 'no-store'}).then(function(response) {
+      return response.json();
+    }).then(function(server) {
+      showDaily(server.daily || DATA.daily, server);
+    }).catch(function() {});
+  }
   var act = DATA.activity;
   var maxN = Math.max.apply(null, act.map(function(a){ return a.n; }).concat([1]));
   VMCharts.vbar(document.getElementById('chart-activity'), act.map(function(a){
@@ -1381,7 +1431,7 @@ def build_index() -> str:
         "VibeMemory 四中台门户",
         "数据（底座）+ 评测 + 测试 + 监控 · 针对 VibeMemory 图记忆系统的轻量中台体系（统一数据底座 / 统一门禁 / 四张大屏）",
         body, datetime.now().strftime("%Y-%m-%d %H:%M"), page_key="index",
-    ).replace("__DATA__", jdump({"activity": activity})).replace("__PAGEJS__", page_js)
+    ).replace("__DATA__", jdump({"activity": activity, "daily": daily})).replace("__PAGEJS__", page_js)
 
 
 def main() -> int:

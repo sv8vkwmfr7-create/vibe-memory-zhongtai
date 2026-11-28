@@ -191,8 +191,11 @@ def run_gate(evalset_name: str, metrics: dict) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="VibeMemory 评测执行器")
-    ap.add_argument("--all", action="store_true", help="运行 evalsets/ 下全部评测集")
-    ap.add_argument("--evalset", default=None, help="评测集 JSONL 路径（可传多个，逗号分隔）")
+    selection = ap.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--all", action="store_true", help="运行 evalsets/ 下全部评测集")
+    selection.add_argument("--evalset", help="评测集 JSONL 路径（可传多个，逗号分隔）")
+    selection.add_argument("--weekly-baseline", action="store_true", help="运行固定周报评测集")
+    ap.add_argument("--daily", action="store_true", help="标记定时全量评测")
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--mode", default="precision", choices=["precision", "recall", "budget"])
     ap.add_argument("--limit", type=int, default=None,
@@ -203,13 +206,17 @@ def main() -> int:
     ap.add_argument("--agent-id", default="eval-platform")
     ap.add_argument("--note", default="", help="运行备注（如：调参后复跑）")
     args = ap.parse_args()
+    if args.daily and not args.all:
+        ap.error("--daily 仅用于 --all")
 
-    if args.evalset:
+    if args.weekly_baseline:
+        if (args.k, args.mode, args.limit, args.no_edges, args.agent_id) != (5, "precision", None, False, "eval-platform"):
+            ap.error("固定周报评测必须使用默认检索配置")
+        evalset_paths = [Path(__file__).with_name("weekly-baseline-v1.jsonl")]
+    elif args.evalset:
         evalset_paths = [Path(p) for p in args.evalset.split(",") if p.strip()]
     elif args.all:
         evalset_paths = sorted(EVALSETS_DIR.glob("*.jsonl"))
-    else:
-        ap.error("请指定 --all 或 --evalset")
     if not evalset_paths:
         print("[run_eval] 没有找到评测集", file=sys.stderr)
         return 2
@@ -331,6 +338,7 @@ def main() -> int:
         protocol = ("mixed-isolated" if iso_inits else "pooled")
         doc = {
             "run_id": run_id, "created_at": now_iso(),
+            "series": "weekly-baseline" if args.weekly_baseline else "daily" if args.daily else "general",
             "evalset_name": path.stem, "evalset_path": str(path), "evalset_sha256": evalset_sha,
             "k": args.k, "mode": args.mode, "items_total": len(items),
             "shared_memory_agent": args.agent_id,
