@@ -16,6 +16,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from asset_batch import write_batch_json
+
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 FRESH_DAYS = 90  # 时效性满分窗口
 
@@ -70,6 +72,8 @@ def main() -> int:
 
     prov = load_json(assets_dir / "provenance.json")
     catalog = load_json(assets_dir / "catalog.json")
+    if not catalog.get("run_id"):
+        ap.error("资产目录缺少批次标识，请先运行 build_assets.py")
     dwd = {n: load_json(assets_dir / "dwd" / f"{n}.json") for n in
            ["experiments", "coverage", "docs", "repo", "eval_runs", "eval_items", "evalsets",
             "datasets", "test_runs", "obs_runs"]
@@ -78,7 +82,7 @@ def main() -> int:
            ["repo_health", "experiment_metrics", "eval_summary", "weekly"]
            if (assets_dir / "dws" / f"{n}.json").exists()}
 
-    report = {"generated_at": now().isoformat(timespec="seconds"),
+    report = {"run_id": catalog["run_id"], "generated_at": now().isoformat(timespec="seconds"),
               "standard": "数据质量六性：完整性/唯一性/一致性/准确性/及时性/有效性（对齐业界数据质量维度）",
               "assets": {}, "summary": {}}
 
@@ -264,8 +268,8 @@ def main() -> int:
     for a in catalog.get("assets", []):
         if a["id"] in qmap:
             a["quality"] = qmap[a["id"]]
-    (assets_dir / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, indent=1), encoding="utf-8")
-    (assets_dir / "quality_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_batch_json(assets_dir / "quality_report.json", report)
+    write_batch_json(assets_dir / "catalog.json", catalog)
 
     print(f"[quality] 资产检查 {len(report['assets'])} 个；综合分 {report['summary']['overall']:.3f} "
           f"({report['summary']['status']})")

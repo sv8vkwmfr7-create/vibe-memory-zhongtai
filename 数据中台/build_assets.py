@@ -21,6 +21,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
+from asset_batch import write_batch_json
+
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 PIPELINE_FILES = ["collect.py", "build_assets.py", "quality.py"]
 
@@ -797,7 +799,8 @@ def main() -> int:
         a["version"] = {"upstream_revision": upstream, "pipeline_commit": pipeline_commit,
                         "dataset_sha256": ds}
         total_rows += a.get("rows") or 0
-    save_json(plat / "assets" / "catalog.json", catalog)
+    catalog["run_id"] = uuid.uuid4().hex
+    write_batch_json(plat / "assets" / "catalog.json", catalog)
 
     # 血缘事件（OpenLineage 风格，落 JSONL）
     ok_sources = [{"namespace": "platform", "name": s.get("id"),

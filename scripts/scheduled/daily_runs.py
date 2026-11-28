@@ -169,8 +169,9 @@ def sync_to_server(log_f) -> bool:
     # 拉回服务器权威资产（无论是否有新增存档都要拉）：血缘/目录/信号/周对比由服务器
     # 流水线重建，本地大屏要用最新版——否则门户「近 14 天活动图」等面板会停在旧数据
     pulled = 0
-    for rel in ["数据中台/assets/lineage_events.jsonl", "数据中台/assets/catalog.json",
-                "数据中台/assets/signals.json", "数据中台/assets/dws/weekly.json"]:
+    for rel in ["数据中台/assets/lineage_events.jsonl", "数据中台/assets/dws/weekly.json",
+                "数据中台/assets/quality_report.json", "数据中台/assets/signals.json",
+                "数据中台/assets/catalog.json"]:
         dst = ROOT / rel
         r = subprocess.run([scp, "-P", SSH_PORT, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
                             f"{SSH_TARGET}:{REMOTE_ROOT}/{rel}", str(dst)],
@@ -179,7 +180,7 @@ def sync_to_server(log_f) -> bool:
             pulled += 1
         else:
             log(f"同步：拉回 {rel.split('/')[-1]} 失败（不阻断）")
-    log(f"同步：拉回服务器权威资产 {pulled}/4（lineage/catalog/signals/weekly）")
+    log(f"同步：拉回服务器权威资产 {pulled}/5（lineage/weekly/quality/signals/catalog）")
     return True
 
 

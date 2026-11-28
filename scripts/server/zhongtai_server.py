@@ -25,7 +25,12 @@ import os
 import re
 import socketserver
 import subprocess
+import sys
 import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "数据中台"))
+from asset_batch import quality_for_batch, same_batch
 
 ROOT = os.environ.get("ZHONGTAI_ROOT", "/data/home/VibeMemory-中台")
 REPO = os.environ.get("ZHONGTAI_REPO", "/data/home/vibe-memory")
@@ -59,24 +64,31 @@ def load_json(path):
 
 def build_overview():
     catalog = load_json(os.path.join(PLATFORM, "assets", "catalog.json")) or {}
-    quality = load_json(os.path.join(PLATFORM, "assets", "quality_report.json")) or {}
+    quality = read_quality(catalog)
     prov = load_json(os.path.join(PLATFORM, "assets", "provenance.json")) or {}
     cards = load_json(os.path.join(PLATFORM, "dataset_cards.json")) or {}
     assets = catalog.get("assets", [])
     return {
         "service": "VibeMemory 数据中台 · 数据对外 API",
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "run_id": catalog.get("run_id"),
         "projects": prov.get("projects", []),
         "sources": prov.get("summary", {}),
         "assets": {"count": len(assets),
                    "records_total": sum(a.get("rows") or 0 for a in assets)},
         "quality": quality.get("summary", {}),
+        "previous_quality": quality.get("previous"),
         "dataset_cards": {"count": len(cards.get("cards", []))},
         "endpoints": ["/api/data/overview", "/api/data/catalog", "/api/data/provenance",
                       "/api/data/quality", "/api/data/cards", "/api/data/lineage",
                       "/api/data/weekly", "/api/data/signals", "/api/data/diff?from&to",
                       "/api/data/ods/<source_id>", "/api/data/runs/<eval|test|obs>[?name=文件名]"],
     }
+
+
+def read_quality(catalog):
+    report = load_json(os.path.join(PLATFORM, "assets", "quality_report.json")) or {}
+    return quality_for_batch(catalog, report)
 
 
 def _read_lineage_events() -> list[dict]:
@@ -190,19 +202,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "overview":
             self._json(build_overview())
         elif path == "catalog":
-            self._json(load_json(os.path.join(PLATFORM, "assets", "catalog.json")) or {"_error": "catalog 不存在"})
+            catalog = load_json(os.path.join(PLATFORM, "assets", "catalog.json")) or {"_error": "catalog 不存在"}
+            if read_quality(catalog)["summary"]["status"] == "UNCHECKED":
+                for asset in catalog.get("assets", []):
+                    asset.pop("quality", None)
+            self._json(catalog)
         elif path == "provenance":
             self._json(load_json(os.path.join(PLATFORM, "assets", "provenance.json")) or {"_error": "provenance 不存在"})
         elif path == "quality":
-            self._json(load_json(os.path.join(PLATFORM, "assets", "quality_report.json")) or {"_error": "quality_report 不存在"})
+            catalog = load_json(os.path.join(PLATFORM, "assets", "catalog.json")) or {}
+            self._json(read_quality(catalog))
         elif path == "cards":
             self._json(load_json(os.path.join(PLATFORM, "dataset_cards.json")) or {"_error": "dataset_cards 不存在"})
         elif path == "weekly":
             self._json(load_json(os.path.join(PLATFORM, "assets", "dws", "weekly.json"))
                        or {"_error": "weekly 不存在（先跑 build_assets）"})
         elif path == "signals":
-            self._json(load_json(os.path.join(PLATFORM, "assets", "signals.json"))
-                       or {"_error": "signals 不存在（先跑 signals.py）"})
+            catalog = load_json(os.path.join(PLATFORM, "assets", "catalog.json")) or {}
+            signals = load_json(os.path.join(PLATFORM, "assets", "signals.json")) or {}
+            self._json(signals if same_batch(catalog, signals)
+                       else {"run_id": catalog.get("run_id"), "_error": "本批信号尚未生成"})
         elif path == "diff":
             date_from = params.get("from", "")
             date_to = params.get("to", "")

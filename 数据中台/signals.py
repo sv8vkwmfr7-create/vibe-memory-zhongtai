@@ -23,6 +23,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from asset_batch import quality_for_batch, write_batch_json
+
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 FRESH_WARN_H = 48
 FRESH_BAD_H = 96
@@ -104,10 +106,11 @@ def main() -> int:
                            f"来源 {s.get('ok', '?')}/{s.get('total', '?')} 全部正常"))
 
     # 3) 质量门禁
-    q = load(assets / "quality_report.json") or {}
+    catalog = load(assets / "catalog.json") or {}
+    q = quality_for_batch(catalog, load(assets / "quality_report.json") or {})
     overall = (q.get("summary") or {}).get("overall")
     if overall is None:
-        signals.append(sig("warn", "quality_gate", "质量报告缺失"))
+        signals.append(sig("warn", "quality_gate", "本批未检查"))
     elif overall < 0.85:
         signals.append(sig("warn", "quality_gate", f"质量分 {overall:.3f} 低于阈值 0.85"))
     else:
@@ -172,10 +175,10 @@ def main() -> int:
     for x in signals:
         if order[x["level"]] < order[overall]:
             overall = x["level"]
-    doc = {"generated_at": now().isoformat(timespec="seconds"),
+    doc = {"run_id": catalog.get("run_id"), "generated_at": now().isoformat(timespec="seconds"),
            "overall": overall, "signals": signals,
            "note": "阈值对齐每日定时产出节奏；服务失联由 keepalive_loop 自愈重启并记 signals.log"}
-    (assets / "signals.json").write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_batch_json(assets / "signals.json", doc)
     print(f"[signals] 总体={overall}；{len(signals)} 条信号 -> assets/signals.json")
     for x in signals:
         if x["level"] != "ok":

@@ -26,6 +26,23 @@ ROOT = HERE.parent
 TPL = HERE / "templates"
 PAGES = ROOT / "pages"
 
+sys.path.insert(0, str(ROOT / "数据中台"))
+from asset_batch import quality_for_batch, same_batch
+
+
+def quality_label(quality: dict) -> str:
+    summary = quality["summary"]
+    if summary["status"] == "UNCHECKED":
+        return "本批未检查"
+    return f"{summary['overall']:.3f}"
+
+
+def quality_detail(quality: dict, detail: str) -> str:
+    previous = quality.get("previous")
+    if previous:
+        return f"上次报告 {previous['generated_at']} · {previous['summary']['overall']:.3f}"
+    return detail if quality["summary"]["status"] != "UNCHECKED" else ""
+
 EVALSET_META = {
     "basic_recall": ("单跳事实召回", "会话事实直接提问，考 BM25/向量/图基础召回与同词区分"),
     "temporal": ("时序推理", "时间锚点事实（最新/最早/本季度），考时序检索与状态选择"),
@@ -229,7 +246,7 @@ def build_data_page() -> str:
     assets_dir = ROOT / "数据中台" / "assets"
     catalog = load(assets_dir / "catalog.json") or {}
     prov = load(assets_dir / "provenance.json") or {}
-    quality = load(assets_dir / "quality_report.json") or {}
+    quality = quality_for_batch(catalog, load(assets_dir / "quality_report.json") or {})
     health = load(assets_dir / "dws" / "repo_health.json") or {}
     exp_metrics = load(assets_dir / "dws" / "experiment_metrics.json") or {}
     experiments = load(assets_dir / "dwd" / "experiments.json") or {}
@@ -314,7 +331,7 @@ def build_data_page() -> str:
     # 资产表
     asset_rows = ""
     for a in assets:
-        q = a.get("quality") or {}
+        q = (a.get("quality") or {}) if qsum["status"] != "UNCHECKED" else {}
         qo = q.get("overall")
         qbadge = ""
         if qo is not None:
@@ -358,7 +375,7 @@ def build_data_page() -> str:
     {kpi('可信数据来源', f'{src_ok}<span class="unit">/ {len(sources)}</span>', '采集校验全部通过' if src_ok == len(sources) else '存在缺席来源', 'good' if src_ok == len(sources) else 'bad', 'shield', 'p-srcs')}
     {kpi('数据资产数', str(len(assets)), 'ODS / DWD / DWS 三层', '', 'layers', 'p-assets')}
     {kpi('资产记录总量', f'{total_rows:,}', '明细与汇总条目', '', 'database', 'p-chart')}
-    {kpi('数据质量综合分', f'{qsum.get("overall", 0):.3f}', f'阈值 {qsum.get("threshold_warn", 0.85)} · {qsum.get("status", "")}', 'good' if qsum.get("status") == 'PASS' else 'warn', 'gauge', 'p-quality')}
+    {kpi('数据质量综合分', quality_label(quality), quality_detail(quality, f'阈值 {qsum.get("threshold_warn", 0.85)} · {qsum["status"]}'), 'good' if qsum["status"] == 'PASS' else 'warn', 'gauge', 'p-quality')}
     {kpi('最近采集', escape(short_dt(gen_at) or '-'), 'collect.py 每次比对指纹', '', 'clock')}
   </div>
 
@@ -1116,9 +1133,11 @@ def build_ops_page() -> str:
 def build_index() -> str:
     assets_dir = ROOT / "数据中台" / "assets"
     catalog = load(assets_dir / "catalog.json") or {}
-    quality = load(assets_dir / "quality_report.json") or {}
+    quality = quality_for_batch(catalog, load(assets_dir / "quality_report.json") or {})
     weekly = load(assets_dir / "dws" / "weekly.json") or {}
     signals_doc = load(assets_dir / "signals.json") or {}
+    if not same_batch(catalog, signals_doc):
+        signals_doc = {}
     runs = [load(p) for p in sorted((ROOT / "评测中台" / "runs").glob("run-*.json"))]
     runs = [r for r in runs if r]
     gate_report = load(ROOT / "评测中台" / "gate_report.json") or {}
@@ -1215,7 +1234,7 @@ def build_index() -> str:
     body = f"""
   <div class="kpis">
     {kpi('数据中台', f'{src_ok}/{len(src)}', '可信来源校验通过', '', 'database', 'entry-data')}
-    {kpi('数据质量', f"{quality.get('summary', {}).get('overall', 0):.3f}", '六性综合分', 'good', 'gauge')}
+    {kpi('数据质量', quality_label(quality), quality_detail(quality, '六性综合分'), 'good' if quality["summary"]["status"] == "PASS" else 'warn', 'gauge')}
     {kpi('评测中台', f"{len(latest)} 集合", f"{total_cases:,} 用例 · 门禁 {escape(str(gate_report.get('status', '未运行')))}", '', 'target', 'entry-eval')}
     {kpi('测试中台', fmt_pct(((test_latest.get('summary') or {}).get('pass_rate'))), f"{((test_latest.get('summary') or {}).get('total', 0)):,} 用例 · 行覆盖 {fmt_pct(((test_latest.get('coverage') or {}).get('line_rate')))}", 'good', 'flask', 'entry-test')}
     {kpi('监控中台', f"{((obs_latest.get('recall') or {}).get('p95_ms', '?'))}<span class='unit'>ms</span>", f"recall p95 · 命中率 {fmt_pct(((obs_latest.get('recall') or {}).get('hit_rate')))}", 'good', 'pulse', 'entry-ops')}
@@ -1229,7 +1248,7 @@ def build_index() -> str:
       资产治理（质量六性/目录/血缘）→ 服务（JSON 资产统一出口）→ 应用（可视化大屏）。</div>
       <ul>
         <li>可信数据来源：{len(src)} 类来源登记 + SHA-256 指纹 + 变更检测 + 溯源档案</li>
-        <li>数据资产：{sum(a.get('rows') or 0 for a in catalog.get('assets', [])):,} 条记录 · {len(catalog.get('assets', []))} 个资产 · 质量六性 {quality.get('summary', {}).get('overall', 0):.3f}</li>
+        <li>数据资产：{sum(a.get('rows') or 0 for a in catalog.get('assets', [])):,} 条记录 · {len(catalog.get('assets', []))} 个资产 · 质量六性 {quality_label(quality)}</li>
         <li>其他三中台的运行存档全部回流至此，统一目录与溯源</li>
       </ul>
       <a class="card-cta" href="data-platform.html">进入数据中台大屏 →</a>
