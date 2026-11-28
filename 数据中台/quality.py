@@ -189,6 +189,8 @@ def main() -> int:
     wk = dws.get("weekly", {})
     wk_vals = [wk.get("eval", {}).get("this", {}).get("hit_rate"),
                wk.get("eval", {}).get("last", {}).get("hit_rate"),
+               wk.get("answer_eval", {}).get("this", {}).get("correct_rate"),
+               wk.get("answer_eval", {}).get("last", {}).get("correct_rate"),
                wk.get("test", {}).get("this", {}).get("case_pass_rate"),
                wk.get("test", {}).get("last", {}).get("case_pass_rate")]
     wk_vals = [v for v in wk_vals if v is not None]

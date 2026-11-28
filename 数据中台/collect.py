@@ -128,7 +128,8 @@ def ods_from_json_file(path: Path) -> dict:
             "on_hits": sum(row["on"]["hit"] for row in rows),
             "off_hits": sum(row["off"]["hit"] for row in rows),
             "differences": [
-                {"id": row["id"], "gold": row["gold"], "on": row["on"], "off": row["off"]}
+                {"id": row["id"], "gold": row["gold"], "on": row["on"], "off": row["off"],
+                 "edge_covered": False if edge_count == 0 else row.get("edge_covered")}
                 for row in rows if row["on"]["hit"] != row["off"]["hit"]
             ],
         }

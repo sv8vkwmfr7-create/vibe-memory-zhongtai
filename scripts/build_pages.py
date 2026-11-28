@@ -207,6 +207,8 @@ def render_paired_evaluations(records: list[dict]) -> str:
         details = "".join(
             f"<details class='pair-case' data-arm='{'on' if row['on']['hit'] else 'off'}'><summary><code>{escape(row['id'])}</code> <span>{'仅开图命中' if row['on']['hit'] else '仅关图命中'}</span></summary>"
             f"<p>官方证据 ID · {escape(', '.join(row['gold']))}</p>"
+            + "<p>证据题边覆盖 · "
+            + {True: "有", False: "无", None: "未记录"}[row.get("edge_covered")] + "</p>"
             + "".join(
                 f"<p>{label}排名 · "
                 + escape(', '.join(f"{rank}. {atom}" for rank, atom in enumerate(row[arm]["ids"], 1)))
@@ -1130,6 +1132,34 @@ def build_ops_page() -> str:
 
 # ---------------------------------------------------------------- 门户
 
+def render_weekly_pairs(label: str, evaluation: dict) -> str:
+    pairs = evaluation.get("pairs", [])
+    excluded = evaluation.get("excluded", [])
+    if not pairs and not excluded:
+        return ""
+    panels = []
+    for pair in pairs:
+        changes = "".join(
+            f"<li><code>{escape(str(row['case_id']))}</code> · "
+            f"{escape(str(row.get('type') or ''))} · "
+            f"{'由错变对' if row['direction'] == 'improved' else '由对变错'}</li>"
+            for row in pair["changes"]
+        )
+        panels.append(
+            f"<details><summary>{escape(pair['evalset'])} · {pair['cases']} 题 · {len(pair['changes'])} 题有变化</summary>"
+            f"<p>上周 <code>{escape(pair['last_run'])}</code> → 本周 <code>{escape(pair['this_run'])}</code></p>"
+            + (f"<ul>{changes}</ul>" if changes else "")
+            + "</details>"
+        )
+    if excluded:
+        reasons = "".join(f"<li>{escape(row['evalset'])} · {escape('、'.join(row['reasons']))}</li>"
+                          for row in excluded)
+        panels.append(f"<details><summary>未配对题集 {len(excluded)} 个</summary><ul>{reasons}</ul></details>")
+    return (f"<h3>{label}逐题对比</h3>"
+            f"<p>配对题集 {len(pairs)} 个 · 由错变对 {evaluation['improved']} 题 · 由对变错 {evaluation['regressed']} 题</p>"
+            + "".join(panels))
+
+
 def build_index() -> str:
     assets_dir = ROOT / "数据中台" / "assets"
     catalog = load(assets_dir / "catalog.json") or {}
@@ -1158,6 +1188,7 @@ def build_index() -> str:
 
     # 周对比 + 运行信号面板（质量闭环：这周比上周好吗 / 异常有信号）
     verdict_map = {"better": ("变好", "ok"), "same": ("持平", "info"),
+                   "incomparable": ("不可比", "warn"),
                    "worse": ("变差", "bad"), "insufficient": ("数据不足", "dim")}
     lvl_map = {"ok": ("正常", "ok"), "warn": ("警告", "warn"), "bad": ("异常", "bad")}
 
@@ -1178,12 +1209,19 @@ def build_index() -> str:
     weekly_block = ""
     if weekly.get("answer"):
         ev, ts = weekly.get("eval", {}), weekly.get("test", {})
+        answers = weekly.get("answer_eval", {})
+        headline = weekly["answer"]
+        if "pairs" not in ev:
+            ev = {}
+            headline = "周报生成后可查看配对评测结果"
         weekly_block = f"""
   <div class="panel">
     <h2>周对比 · 这周比上周好吗 <span class="tag">滚动 7 天 vs 前 7 天 · dws_weekly</span></h2>
-    <div class="desc" style="font-size:12.5px">{escape(weekly.get('answer', ''))}</div>
+    <div class="desc" style="font-size:12.5px">{escape(headline)}</div>
     <table class="tbl"><thead><tr><th>指标</th><th>本周</th><th>上周</th><th>变化</th><th>判定</th></tr></thead>
-    <tbody>{_week_row('评测命中率', ev, 'hit_rate', 'delta_hit_rate')}{_week_row('测试用例通过率', ts, 'case_pass_rate', 'delta_case_pass_rate')}</tbody></table>
+    <tbody>{_week_row('召回命中率', ev, 'hit_rate', 'delta_hit_rate')}{_week_row('答案正确率', answers, 'correct_rate', 'delta_correct_rate')}{_week_row('测试用例通过率', ts, 'case_pass_rate', 'delta_case_pass_rate')}</tbody></table>
+    {render_weekly_pairs('召回命中', ev)}
+    {render_weekly_pairs('答案正确性', answers)}
   </div>"""
 
     sig_rows = ""

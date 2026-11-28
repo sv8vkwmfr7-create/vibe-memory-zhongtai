@@ -445,15 +445,118 @@ def _parse_ts(s: str | None):
         return None
 
 
-def _hit_bool(v):
-    if isinstance(v, bool):
-        return v
-    if isinstance(v, str):
-        return v.strip().lower() == "true"
-    return None
+def weekly_eval_pairs(runs_dir: Path, windows: tuple, answer_level: bool) -> dict:
+    """按题集比较两周最新存档，只从逐题配对计算比率。"""
+    pattern = "ans-*.json" if answer_level else "run-*.json"
+    latest: dict[str, dict[int, tuple]] = {}
+    for path in sorted(runs_dir.glob(pattern)):
+        try:
+            run = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(run, dict):
+            continue
+        dt = _parse_ts(run.get("created_at"))
+        name = run.get("evalset" if answer_level else "evalset_name")
+        if dt is None or not name:
+            continue
+        ts = dt.timestamp()
+        for i, (start, end) in enumerate(windows):
+            if start <= ts < end:
+                group = latest.setdefault(name, {})
+                previous = group.get(i)
+                if previous is None or ts >= previous[0]:
+                    group[i] = (ts, path.stem, run)
+
+    def config(run):
+        env = run.get("environment") or {}
+        common = {"题集指纹": run.get("evalset_sha256"), "Top-K": run.get("k"),
+                  "评测协议": env.get("protocol"), "检索后端": env.get("embedding_backend"),
+                  "评测代码指纹": env.get("harness_sha256")}
+        if answer_level:
+            return {**common, "检索模式": env.get("mode"), "Agent": env.get("agent_id"),
+                    "判分模型指纹": env.get("model_sha256"), "推理设备": run.get("device"),
+                    "量化配置": run.get("quantized")}
+        return {**common, "共享题库指纹": env.get("pool_sha256"), "检索模式": run.get("mode"),
+                "图开关": env.get("edges_disabled"), "Agent": run.get("shared_memory_agent"),
+                "存储": env.get("db_path")}
+
+    def outcomes(run):
+        rows = run.get("rows" if answer_level else "items") or []
+        if not rows or len(rows) != run.get("items_total"):
+            return None
+        scores = {}
+        for row in rows:
+            case_id = row.get("id")
+            if not case_id or case_id in scores:
+                return None
+            if answer_level:
+                value = row.get("verdict")
+                score = {"correct": True, "partial": False, "wrong": False,
+                         "abstain_ok": None, "abstain_fail": None}.get(value)
+                if value not in ("correct", "partial", "wrong", "abstain_ok", "abstain_fail"):
+                    return None
+            else:
+                score = row.get("hit_at_k")
+                if score is not None and type(score) is not bool:
+                    return None
+            scores[case_id] = (score, row.get("type"), row.get("query"))
+        return scores
+
+    pairs, excluded = [], []
+    cases = this_ok = last_ok = 0
+    for name, group in sorted(latest.items()):
+        context = {"evalset": name, "this_run": group[0][1] if 0 in group else None,
+                   "last_run": group[1][1] if 1 in group else None}
+        if len(group) != 2:
+            excluded.append({**context, "reasons": ["本周无存档" if 0 not in group else "上周无存档"]})
+            continue
+        this, last = group[0][2], group[1][2]
+        configs = config(this), config(last)
+        reasons = []
+        for field, value in configs[0].items():
+            other = configs[1][field]
+            if value is None or value == "" or other is None or other == "":
+                reasons.append(f"缺少{field}")
+            elif value != other:
+                reasons.append(f"{field}不同")
+        revisions = [(run.get("revision") if answer_level else
+                      (run.get("environment") or {}).get("revision")) or {} for run in (this, last)]
+        if any(not rev.get("commit") or rev.get("dirty_count") != 0 for rev in revisions):
+            reasons.append("被测版本缺失或含未提交改动")
+        if reasons:
+            excluded.append({**context, "reasons": reasons})
+            continue
+        a, b = outcomes(this), outcomes(last)
+        if not a or not b or a.keys() != b.keys() or any(
+            (row[0] is None) != (b[case_id][0] is None) or row[1:] != b[case_id][1:]
+            for case_id, row in a.items()
+        ):
+            excluded.append({**context, "reasons": ["逐题明细不完整或题目不一致"]})
+            continue
+        scored = [(case_id, row, b[case_id][0]) for case_id, row in a.items() if row[0] is not None]
+        if not scored:
+            excluded.append({**context, "reasons": ["没有适用于该指标的题目"]})
+            continue
+        changes = [{"case_id": case_id, "type": row[1],
+                    "direction": "improved" if row[0] else "regressed"}
+                   for case_id, row, before in scored if row[0] != before]
+        pairs.append({**context, "this_revision": revisions[0]["commit"],
+                      "last_revision": revisions[1]["commit"], "cases": len(scored),
+                      "changes": changes})
+        cases += len(scored)
+        this_ok += sum(row[0] for _, row, _ in scored)
+        last_ok += sum(before for _, _, before in scored)
+
+    metric = "correct_rate" if answer_level else "hit_rate"
+    return {"this": {"cases": cases, metric: round(this_ok / cases, 4) if cases else None},
+            "last": {"cases": cases, metric: round(last_ok / cases, 4) if cases else None},
+            "pairs": pairs, "excluded": excluded,
+            "improved": sum(c["direction"] == "improved" for p in pairs for c in p["changes"]),
+            "regressed": sum(c["direction"] == "regressed" for p in pairs for c in p["changes"])}
 
 
-def dws_weekly(e_items: dict, e_cases: dict, e_tests: dict, e_obs: dict, e_runs: dict,
+def dws_weekly(runs_dir: Path, e_cases: dict, e_obs: dict,
                ods_kb_docs: dict | None = None, ods_cz_events: dict | None = None) -> dict:
     """周对比主题（验收 2：质量闭环——回答「这周比上周好吗」）。
 
@@ -471,26 +574,6 @@ def dws_weekly(e_items: dict, e_cases: dict, e_tests: dict, e_obs: dict, e_runs:
         if dt.tzinfo is None:
             dt = dt.astimezone()
         return win[0] <= dt.timestamp() < win[1]
-
-    def agg_eval(recs, win):
-        n_hit = n_hit_ok = n_abs = n_abs_ok = 0
-        runs = set()
-        for r in recs:
-            dt = _parse_ts(r.get("created_at"))
-            if not in_win(dt, win):
-                continue
-            runs.add(r.get("run_id"))
-            h = _hit_bool(r.get("hit_at_k"))
-            if h is not None:
-                n_hit += 1
-                n_hit_ok += 1 if h else 0
-            a = _hit_bool(r.get("abstain_ok"))
-            if a is not None:
-                n_abs += 1
-                n_abs_ok += 1 if a else 0
-        return {"runs": len(runs), "cases": n_hit + n_abs,
-                "hit_rate": round(n_hit_ok / n_hit, 4) if n_hit else None,
-                "abstain_rate": round(n_abs_ok / n_abs, 4) if n_abs else None}
 
     def agg_test(recs, win):
         run_ids, cases, prs = set(), 0, []
@@ -534,10 +617,17 @@ def dws_weekly(e_items: dict, e_cases: dict, e_tests: dict, e_obs: dict, e_runs:
             return "worse"
         return "same"
 
-    it_recs = e_items.get("records", [])
     tc_recs = e_cases.get("records", [])
     obs_recs = e_obs.get("records", [])
-    ev_this, ev_last = agg_eval(it_recs, wk_this), agg_eval(it_recs, wk_last)
+    recall = weekly_eval_pairs(runs_dir, (wk_this, wk_last), answer_level=False)
+    answers = weekly_eval_pairs(runs_dir, (wk_this, wk_last), answer_level=True)
+    for evaluation, metric in ((recall, "hit_rate"), (answers, "correct_rate")):
+        evaluation[f"delta_{metric}"] = delta(evaluation["this"], evaluation["last"], metric)
+        evaluation["verdict"] = verdict(evaluation["this"], evaluation["last"], metric)
+        if evaluation["verdict"] == "insufficient" and any(
+            p["this_run"] and p["last_run"] for p in evaluation["excluded"]
+        ):
+            evaluation["verdict"] = "incomparable"
     ts_this, ts_last = agg_test(tc_recs, wk_this), agg_test(tc_recs, wk_last)
     ob_this, ob_last = agg_obs(obs_recs, wk_this), agg_obs(obs_recs, wk_last)
 
@@ -567,14 +657,19 @@ def dws_weekly(e_items: dict, e_cases: dict, e_tests: dict, e_obs: dict, e_runs:
                                   "type_counts_top": dict(list((cz.get("type_counts") or {}).items())[:5])},
                          "verdict": "active" if cz.get("total_lines") else "stale"})
 
-    v_hit = verdict(ev_this, ev_last, "hit_rate")
     v_pass = verdict(ts_this, ts_last, "case_pass_rate")
     parts, marks = [], []
     pct = lambda v: "无数据" if v is None else f"{v:.1%}"
-    if ev_this["cases"]:
-        parts.append(f"评测 {ev_this['runs']} 轮 {ev_this['cases']} 题，命中率 "
-                     f"{pct(ev_this['hit_rate'])}（上周 {pct(ev_last['hit_rate'])}）")
-        marks.append(v_hit)
+    for evaluation, label, metric in ((recall, "召回命中率", "hit_rate"),
+                                       (answers, "答案正确率", "correct_rate")):
+        if evaluation["pairs"]:
+            parts.append(f"{label} {pct(evaluation['last'][metric])} → {pct(evaluation['this'][metric])}"
+                         f"（{evaluation['this']['cases']} 道配对题）")
+        elif evaluation["excluded"]:
+            parts.append(f"{label}暂无可比配对")
+        else:
+            continue
+        marks.append(evaluation["verdict"])
     if ts_this["cases"]:
         parts.append(f"测试 {ts_this['rounds']} 轮 {ts_this['cases']} 用例，通过率 "
                      f"{pct(ts_this['case_pass_rate'])}（上周 {pct(ts_last['case_pass_rate'])}）")
@@ -585,24 +680,26 @@ def dws_weekly(e_items: dict, e_cases: dict, e_tests: dict, e_obs: dict, e_runs:
     else:
         if "worse" in marks:
             overall = "worse"
-        elif any(m == "insufficient" for m in marks):
-            overall = "insufficient"   # 上周同维度无数据，不做无据比对
+        elif "incomparable" in marks:
+            overall = "incomparable"
+        elif "insufficient" in marks:
+            overall = "insufficient"
         elif "better" in marks:
             overall = "better"
         else:
             overall = "same"
         zh = {"better": "较上周变好", "same": "与上周持平",
-              "worse": "较上周变差", "insufficient": "上周同维度无数据，待积累满一周后可比"}
+              "worse": "较上周变差", "insufficient": "数据不足",
+              "incomparable": "部分指标不可比"}
         answer = "；".join(parts) + f" → {zh[overall]}"
 
     return {"asset": "dws_weekly", "generated_at": now_iso(),
-            "description": "周对比主题（滚动 7 天 vs 前 7 天：评测命中率/测试通过率）",
+            "description": "周对比主题（滚动 7 天 vs 前 7 天：配对召回命中率/答案正确率、测试通过率）",
             "window": {"this_week": {"start": datetime.fromtimestamp(wk_this[0]).isoformat(timespec="seconds"),
                                      "end": datetime.fromtimestamp(wk_this[1]).isoformat(timespec="seconds")},
                        "last_week": {"start": datetime.fromtimestamp(wk_last[0]).isoformat(timespec="seconds"),
                                      "end": datetime.fromtimestamp(wk_last[1]).isoformat(timespec="seconds")}},
-            "eval": {"this": ev_this, "last": ev_last,
-                     "delta_hit_rate": delta(ev_this, ev_last, "hit_rate"), "verdict": v_hit},
+            "eval": recall, "answer_eval": answers,
             "test": {"this": ts_this, "last": ts_last,
                      "delta_case_pass_rate": delta(ts_this, ts_last, "case_pass_rate"), "verdict": v_pass},
             "obs": {"this": ob_this, "last": ob_last},
@@ -709,7 +806,7 @@ def main() -> int:
     s_health = dws_repo_health(e_repo, e_cov)
     s_metrics = dws_experiment_metrics(e_exp)
     s_eval = dws_eval_summary(e_runs)
-    s_weekly = dws_weekly(e_items, e_cases, e_tests, e_obs, e_runs,
+    s_weekly = dws_weekly(root / "评测中台" / "runs", e_cases, e_obs,
                           ods_kb_docs=ods("kb_docs"), ods_cz_events=ods("cz_events"))
     save_json(dws_dir / "repo_health.json", s_health)
     save_json(dws_dir / "experiment_metrics.json", s_metrics)
@@ -781,7 +878,7 @@ def main() -> int:
          "lineage": {"upstream": ["dwd_eval_runs"], "transforms": ["group-by", "latest"]}},
         {"id": "dws_weekly", "layer": "dws", "path": "数据中台/assets/dws/weekly.json",
          "desc": "周对比主题（本周 vs 上周：命中率/通过率，回答「这周比上周好吗」）", "rows": 1,
-         "fields": ["eval.this/last", "test.this/last", "overall_verdict", "answer"],
+         "fields": ["eval", "answer_eval", "test.this/last", "overall_verdict", "answer"],
          "lineage": {"upstream": ["dwd_eval_items", "dwd_test_cases", "dwd_obs_runs"],
                       "transforms": ["window-agg", "compare"]}},
     ]

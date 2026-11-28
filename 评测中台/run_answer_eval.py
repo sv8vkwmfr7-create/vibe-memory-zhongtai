@@ -45,6 +45,16 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def model_fingerprint(directory: Path) -> str:
+    files = sorted(path for path in directory.iterdir() if path.is_file() and
+                   path.suffix in {".safetensors", ".bin", ".json", ".model", ".txt", ".jinja"})
+    digest = hashlib.sha256()
+    for path in files:
+        with path.open("rb") as handle:
+            digest.update(path.name.encode("utf-8") + b"\0" + hashlib.file_digest(handle, "sha256").digest())
+    return digest.hexdigest()
+
+
 def load_answer_evalset(path: Path, limit: int | None = None) -> list[dict]:
     """轻量加载（不走 run_eval.load_evalset 的召回校验——答案级评测无 trap_keywords）。"""
     items = []
@@ -117,6 +127,7 @@ def main() -> int:
 
     # ---------- 模型 ----------
     print(f"[ans_eval] 加载模型: {args.model}")
+    model_sha256 = model_fingerprint(Path(args.model))
     model_pack = llm_judge.load_model(args.model, prefer_gpu=not args.cpu)
     print(f"[ans_eval] 设备={model_pack['device']} 量化={model_pack['quantized']} "
           f"加载 {model_pack['load_ms']}ms")
@@ -128,14 +139,23 @@ def main() -> int:
     run_id = f"ans-{ts}-{uniq}-{evalset_path.stem}"
     rows: list[dict] = []
     archive = RUNS_DIR / f"{run_id}.json"
+    evalset_sha256 = hashlib.sha256(evalset_path.read_bytes()).hexdigest()
+    harness_sha256 = hashlib.sha256(
+        Path(__file__).read_bytes() + Path(llm_judge.__file__).read_bytes()
+        + Path(__file__).with_name("run_eval.py").read_bytes()
+    ).hexdigest()
 
     def flush():
         doc = {"run_id": run_id, "created_at": now_iso(), "evalset": evalset_path.name,
-               "evalset_sha256": hashlib.sha256(evalset_path.read_bytes()).hexdigest(),
+               "evalset_sha256": evalset_sha256,
                "revision": revision,
                "vibe_memory_import_path": vm_import_path,
                "k": args.k, "model": model_pack["model_path"],
                "device": model_pack["device"], "quantized": model_pack["quantized"],
+               "environment": {"protocol": "isolated" if isolate_mode else "pooled",
+                               "mode": "precision", "embedding_backend": "tfidf",
+                               "agent_id": args.agent_id, "harness_sha256": harness_sha256,
+                               "model_sha256": model_sha256},
                "items_total": len(items), "rows": rows}
         archive.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
 

@@ -247,6 +247,13 @@ def main() -> int:
         sys.exit(2)
 
     # ---------- 注入阶段：pooled 用例共享一个实例；isolated 用例逐题独立 ----------
+    evalset_hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path, _ in loaded}
+    pool_sha256 = hashlib.sha256(json.dumps([
+        (path.stem, evalset_hashes[path], len(items)) for path, items in loaded
+    ]).encode()).hexdigest()
+    harness_sha256 = hashlib.sha256(
+        Path(__file__).read_bytes() + Path(__file__).with_name("metrics.py").read_bytes()
+    ).hexdigest()
     memory = VibeMemory(agent_id=args.agent_id, db_path=":memory:", embedding_backend="tfidf")
     session_index: dict[str, dict] = {}
     pooled_links: list[tuple[str, list[dict]]] = []
@@ -318,7 +325,7 @@ def main() -> int:
         ptype = per_type(rows)
         duration_ms = int((time.perf_counter() - t1) * 1000)
 
-        evalset_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        evalset_sha = evalset_hashes[path]
         gate = run_gate(path.stem, metrics)
         run_id = f"run-{ts}-{uniq}-{path.stem}"
         protocol = ("mixed-isolated" if iso_inits else "pooled")
@@ -342,6 +349,8 @@ def main() -> int:
                 "db_path": ":memory:",
                 "edges_disabled": bool(args.no_edges),
                 "protocol": protocol,
+                "pool_sha256": pool_sha256,
+                "harness_sha256": harness_sha256,
                 "shared_atoms_total": shared_atoms,
                 "shared_edges_total": shared_edges,
                 "isolated_items": iso_inits,
