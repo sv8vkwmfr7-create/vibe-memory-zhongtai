@@ -1,44 +1,33 @@
-# VibeMemory 四中台 · 多项目可信数据集管理平台
+# VibeMemory · 数据与评测 / Data and Evaluation
 
-数据 / 评测 / 测试 / 监控四个中台：采集（SHA-256 指纹+变更检测）→ 分层资产（ODS/DWD/DWS）→ 质量六性 → 数据集卡（哪来的/哪版本/能不能用）→ 血缘事件 → 五张可视化大屏 + 12 个数据 API。多项目适配器：`数据中台/projects/*.json` 写一个文件即接入新项目。
+[简体中文](#中文) · [English](#english)
 
-- **运行形态**：一台 instabox 云盒 + 本机 Windows（每天 10:00 定时产出），零常驻重组件
-- **源码结构**：`数据中台/`（采集与资产）、`评测中台/`（召回评测 + LLM-judge 答案级评测）、`测试中台/`（pytest 回归门禁）、`监控中台/`（运行时负载）、`scripts/`（大屏生成器 + 服务器脚本 + 定时产出）
-- **大屏**：`pages/` 为静态产物（数据内嵌、离线可开），由 `python scripts/build_pages.py` 从资产生成
-- **验收基线**：2026-11-15 起指标以新口径存档为准（含代码版本 revision；旧存档仅参考）
-- **说明文档**：`README-中台.md`（部署与使用）、`docs/`（架构/调研/阶段目标；交接文档含凭证不入库）
+## 中文
 
-## 资料汇总
+**一次版本更新后，哪些问题的检索结果变了？** 这个项目把数据质量、召回评测、回归测试与运行表现放在一起，帮助读者判断分数变化的原因。
 
-> 整理日期：2026-11-06
+[浏览静态报告](pages/index.html) · [如何解读结果](README-中台.md) · [Vibe Memory 主项目](https://github.com/sv8vkwmfr7-create/vibe-memory)
 
-> 整理日期：2026-11-06
-> 资料来源：公网权威来源（厂商官方文档、中国信通院、大厂技术博客、开源项目官方仓库），每条论断均附原文链接。
-> ⚠️ 注：本次整理时内网 Confluence（业务系统）因 SSL 连接错误不可达，未能检索内部文档；如需内部资料，待网络恢复后可再补一轮。
+下载仓库后，在浏览器中打开 `pages/index.html` 即可离线查看。报告反映生成时的状态，比较前请确认两次运行的日期、版本和评测口径。
 
-## 文件清单
-
-| 文件 | 内容 |
+| 页面 | 可以回答的问题 |
 | --- | --- |
-| [数据中台调研.md](数据中台调研.md) | 定义与起源、与数仓/数据湖/湖仓一体的区别、六层架构与六大能力域、OneData/DAYU/DataOps 方法论、主流产品对比（阿里云/华为云/腾讯云/网易数帆）、建设路径与适用性、"拆中台"争议时间线。参考来源 19 条。 |
-| [测试中台调研.md](测试中台调研.md) | 术语核实、测试框架/平台/中台三级辨析、四层参考架构与 11 个能力域、从 0 到 1 建设方法论、大厂案例（阿里/美团/字节/中通/得物）、开源与商用工具全景、常见坑与 AI 演进趋势。参考来源 33 条。 |
+| [数据](pages/data-platform.html) | 两次比较使用的数据是否一致？ |
+| [评测](pages/eval-platform.html) | 哪些问题找回了相关证据？ |
+| [测试](pages/test-platform.html) | 功能回归检查发现了什么变化？ |
+| [监控](pages/ops-platform.html) | 运行表现是否随版本变化？ |
 
-## 术语说明
+## English
 
-- **"测试总台"未查到软件行业用法**（检索结果均为央视总台等无关内容），判断为「**测试中台**」的笔误，业界通用叫法为"测试中台/测试平台"。
+**Which retrieval results changed between revisions?** This companion to [Vibe Memory](https://github.com/sv8vkwmfr7-create/vibe-memory) brings data quality, retrieval evaluation, regression tests and runtime observations into one report.
 
-## 两份笔记的核心结论速览
+[Report index](pages/index.html) · [Reading guide](README-中台.md)
 
-**数据中台**
-1. 本质是"数据能力复用机制" = 方法论 + 平台工具 + 组织运营，目标是「使数据产生业务价值」（信通院《数据中台实践指南 1.0》）。
-2. 起源：2015 马云参访 Supercell → 张勇「大中台，小前台」→ 2019 "数据中台元年" → 2023 理性化、标准化。
-3. 与数仓/数据湖/湖仓一体是分层互补关系，不是"更大的数仓"。
-4. 成败关键在组织与运营（一把手工程、三阶段建设、持续运营），而非技术选型。
-5. "拆中台"是组织形态纠偏，统一标准/统一服务/资产化的内核以云上数据平台（湖仓一体 + AI）继续演进。
+Download the repository and open `pages/index.html` locally. Each page shows a snapshot. Check dates, revisions and scoring rules before comparing runs.
 
-**测试中台**
-1. 中台建设有规模门槛：用例上万、测试占交付 30%+ 时才值得自研（美团外卖参照值）。
-2. 方法论核心是"能力下沉成基础设施"：阿里把数据（影子表）、环境（灰度隔离）、RBC（按请求代码覆盖）沉淀为"测试水电煤"。
-3. 关键工程教训：录制回放必须"可编辑"、数据一致性决定回放成功率、平台核心服务必须无状态。
-4. 主流开源底座：MeterSphere（持续测试）、HttpRunner、Sonic（云真机）、JMeter/Playwright 等组合成平台。
-5. 最大变量是 AI：大模型当测试预言（美团 KuiTest，ICSE 2025）、平台内置 AI 生成用例、造数服务 MCP 化。
+| View | Question |
+| --- | --- |
+| [Data](pages/data-platform.html) | Are the inputs comparable? |
+| [Evaluation](pages/eval-platform.html) | Which queries retrieved relevant evidence? |
+| [Tests](pages/test-platform.html) | Did any regression checks change? |
+| [Monitoring](pages/ops-platform.html) | How did runtime behavior change? |
