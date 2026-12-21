@@ -17,6 +17,12 @@
 | [测试](pages/test-platform.html) | 功能回归检查发现了什么变化？ |
 | [监控](pages/ops-platform.html) | 运行表现是否随版本变化？ |
 
+### 服务与同步
+
+静态报告可直接打开。运行 `scripts/server/zhongtai_server.py` 时，默认监听 `127.0.0.1:8080`。如需远程访问，请设置 `ZHONGTAI_API_TOKEN` 和 `ZHONGTAI_HOST`，在 HTTPS 网关后部署。设置令牌后所有请求都需携带 `Authorization: Bearer <token>`，浏览器访问请由已认证的网关注入。不要公开转发未配置令牌的本机服务。
+
+计划任务须在运行环境设置 `ZHONGTAI_SSH_TARGET`（例如 `user@host`），否则远端同步报错并停止。默认不扫描个人项目目录。
+
 ## English
 
 **Which retrieval results changed between revisions?** This companion to [Vibe Memory](https://github.com/sv8vkwmfr7-create/vibe-memory) brings data quality, retrieval evaluation, regression tests and runtime observations into one report.
@@ -31,3 +37,9 @@ Download the repository and open `pages/index.html` locally. Each page shows a s
 | [Evaluation](pages/eval-platform.html) | Which queries retrieved relevant evidence? |
 | [Tests](pages/test-platform.html) | Did any regression checks change? |
 | [Monitoring](pages/ops-platform.html) | How did runtime behavior change? |
+
+### Service and sync
+
+The dashboard server defaults to `127.0.0.1:8080`. For remote access, set `ZHONGTAI_HOST` and `ZHONGTAI_API_TOKEN` behind an HTTPS gateway. Once configured, every request requires `Authorization: Bearer <token>`. Use an authenticated gateway for browser access. Never forward an unauthenticated local service publicly.
+
+Set `ZHONGTAI_SSH_TARGET` (for example, `user@host`) in the scheduler environment. Without it, remote sync fails closed. Personal project folders are excluded by default.
