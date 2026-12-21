@@ -40,7 +40,7 @@ REPO = Path("C:/Users/ASYS/Desktop/VibeMemory")
 VENV_PY = REPO / ".venv" / "Scripts" / "python.exe"
 
 SSH_PORT = "2222"
-SSH_TARGET = "ibssh_dwcyxcxj4istw7cc5rmkov4dsy@ssh.instabox.sh"
+SSH_TARGET = os.environ.get("ZHONGTAI_SSH_TARGET", "").strip()
 REMOTE_ROOT = "/data/home/VibeMemory-中台"
 
 RUN_DIRS = {                              # 相对路径：本机 runs 目录 → 服务器对应目录
@@ -162,6 +162,10 @@ def set_status(status: dict, phase: str, **fields) -> Path:
 
 
 def sync_to_server(status: dict) -> bool:
+    if not SSH_TARGET or SSH_TARGET.startswith("-"):
+        log("未配置有效的 ZHONGTAI_SSH_TARGET，停止远端同步")
+        set_status(status, "upload_failed")
+        return False
     status_path = set_status(status, "uploading")
     remote_status = f"{SSH_TARGET}:{REMOTE_ROOT}/数据中台/assets/daily_status.json"
     options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
