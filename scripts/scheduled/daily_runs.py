@@ -49,12 +49,8 @@ RUN_DIRS = {                              # 相对路径：本机 runs 目录 �
     "监控中台/runs": "监控中台/runs",
 }
 
-# 新接入项目的数据同步（消除手动 scp）：只扫顶层文件（与 collect 口径一致，
-# 增量按 marker 过滤——项目无变化时 0 文件，秒过）。注意 知识库 含巨大子目录，禁止递归。
-PROJECT_DATA_DIRS = [
-    (Path("C:/Users/ASYS/Desktop/知识库"), "/data/home/projects/知识库"),
-    (Path("C:/Users/ASYS/Desktop/codex-zcode-team"), "/data/home/projects/codex-zcode-team"),
-]
+# 仅允许逐个指定已审核的普通文件和远端目录，默认不上传个人项目文件。
+PROJECT_DATA_FILES: list[tuple[Path, str]] = []
 
 
 LOG_F = None  # main() 里赋值；log() 同时落文件，计划任务无控制台也能看到「跳过/同步」行
@@ -94,6 +90,11 @@ def ran_today(run_dir: Path, pattern: str, series: str | None = None) -> bool:
             date = datetime.fromisoformat(run["created_at"]).astimezone().date()
         except (OSError, ValueError, KeyError, TypeError):
             continue
+        if pattern == "test-*.json":
+            gate = run.get("gate")
+            if (run.get("scope") != "full" or not isinstance(gate, dict)
+                    or gate.get("status") not in ("PASS", "NO_BASELINE")):
+                continue
         run_series = run.get("series", "general")
         if date == datetime.now().date() and (series is None or run_series == series):
             return True
@@ -144,14 +145,11 @@ def pending_files() -> list[tuple[Path, str]]:
         if not d.exists():
             continue
         for p in d.iterdir():
-            if p.is_file() and p.suffix.lower() in (".json", ".xml") and p.stat().st_mtime > since:
+            if not p.is_symlink() and p.is_file() and p.suffix.lower() in (".json", ".xml") and p.stat().st_mtime > since:
                 out.append((p, remote_rel))
-    for local_dir, remote_dir in PROJECT_DATA_DIRS:
-        if not local_dir.exists():
-            continue
-        for p in local_dir.iterdir():        # 只顶层，不递归（知识库子目录巨大）
-            if p.is_file() and p.stat().st_mtime > since:
-                out.append((p, remote_dir))
+    for p, remote_dir in PROJECT_DATA_FILES:
+        if not p.is_symlink() and p.is_file() and p.stat().st_mtime > since:
+            out.append((p, remote_dir))
     return out
 
 
