@@ -73,10 +73,16 @@ def main():
         status = {"steps": {"固定评测": {"status": "ok"}}}
         with (
             patch.multiple(daily_runs, ROOT=root, MARKER=marker, SSH_TARGET="test@server",
-                           PROJECT_DATA_DIRS=[]),
+                           PROJECT_DATA_FILES=[(root / "approved.txt", "approved")]),
             patch.object(daily_runs, "find_tool", side_effect=lambda name: name),
             patch.object(daily_runs.subprocess, "run", side_effect=transfer),
         ):
+            approved = root / "approved.txt"
+            private = root / "private.txt"
+            approved.touch()
+            private.touch()
+            pending = dict(daily_runs.pending_files())
+            assert pending[approved] == "approved" and private not in pending
             for attempt in ("upload_failed", "publish_failed"):
                 assert not daily_runs.sync_to_server(status)
                 assert status["phase"] == attempt and not marker.exists()

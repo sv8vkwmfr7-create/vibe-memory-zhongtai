@@ -23,6 +23,8 @@
 
 计划任务须在运行环境设置 `ZHONGTAI_SSH_TARGET`（例如 `user@host`），否则远端同步报错并停止。默认不扫描个人项目目录。
 
+离线 CI 只使用 Python 标准库。可选的本地模型评测在 Linux x86_64、Python 3.12 下使用 `python -m pip install --require-hashes -r judge-requirements.lock`。模型权重和被测 VibeMemory 工作区单独提供。
+
 ## English
 
 **Which retrieval results changed between revisions?** This companion to [Vibe Memory](https://github.com/sv8vkwmfr7-create/vibe-memory) brings data quality, retrieval evaluation, regression tests and runtime observations into one report.
@@ -43,3 +45,5 @@ Download the repository and open `pages/index.html` locally. Each page shows a s
 The dashboard server defaults to `127.0.0.1:8080`. For remote access, set `ZHONGTAI_HOST` and `ZHONGTAI_API_TOKEN` behind an HTTPS gateway. Once configured, every request requires `Authorization: Bearer <token>`. Use an authenticated gateway for browser access. Never forward an unauthenticated local service publicly.
 
 Set `ZHONGTAI_SSH_TARGET` (for example, `user@host`) in the scheduler environment. Without it, remote sync fails closed. Personal project folders are excluded by default.
+
+Offline CI uses only the Python standard library. The optional local judge targets Linux x86_64 and Python 3.12. Run `python -m pip install --require-hashes -r judge-requirements.lock`. Supply model weights and the VibeMemory checkout separately.
