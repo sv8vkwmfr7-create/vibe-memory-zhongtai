@@ -19,6 +19,7 @@
 ROOT 可用环境变量 ZHONGTAI_ROOT 覆盖（本机测试用），默认为服务器路径。
 """
 import datetime
+import hmac
 import http.server
 import json
 import os
@@ -183,6 +184,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        token = os.environ.get("ZHONGTAI_API_TOKEN", "").strip()
+        if token:
+            supplied = self.headers.get("Authorization", "").encode()
+            if not hmac.compare_digest(supplied, f"Bearer {token}".encode()):
+                self.send_error(401, "Authentication required")
+                return False
+        else:
+            port = self.server.server_port
+            host = self.headers.get("Host")
+            origin = self.headers.get("Origin")
+            if (self.client_address[0] != "127.0.0.1"
+                    or host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+                    or (origin and origin != f"http://{host}")):
+                self.send_error(403, "Local access only")
+                return False
+        return True
+
     def do_GET(self):
         if self.path.startswith("/api/status"):
             self._json({"running": state["running"], "last_run": state["last_run"],
@@ -283,7 +304,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._json({"error": "未知端点", "endpoints": build_overview()["endpoints"]}, 404)
 
     def do_POST(self):
-        if not self.path.startswith("/api/refresh"):
+        if self.path.partition("?")[0] != "/api/refresh":
             self._json({"error": "not found"}, 404)
             return
         if not lock.acquire(blocking=False):
@@ -314,4 +335,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 if __name__ == "__main__":
-    Server(("0.0.0.0", 8080), Handler).serve_forever()
+    host = os.environ.get("ZHONGTAI_HOST", "127.0.0.1")
+    if host != "127.0.0.1" and not os.environ.get("ZHONGTAI_API_TOKEN", "").strip():
+        raise SystemExit("Set ZHONGTAI_API_TOKEN before enabling remote access")
+    Server((host, 8080), Handler).serve_forever()
